@@ -1,0 +1,61 @@
+name: Auto-merge Exercism sync PRs
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  schedule:
+    # hourly sweep, in case the pull_request event is missed or a run fails
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# stops the hourly sweep and an event-triggered run from racing on the same PR
+concurrency:
+  group: auto-merge-exercism
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge open Exercism sync PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # gh reports the syncer as "app/exercism-solutions-syncer", the REST API
+          # as "exercism-solutions-syncer[bot]", so match on the substring instead.
+          # Branch prefix is checked too: both conditions must hold to merge.
+          prs=$(gh pr list \
+            --state open \
+            --limit 50 \
+            --json number,headRefName,author \
+            --jq '.[]
+                  | select((.author.login | ascii_downcase | contains("exercism-solutions-syncer"))
+                       and (.headRefName | startswith("exercism-sync/")))
+                  | .number')
+
+          if [ -z "$prs" ]; then
+            echo "No eligible Exercism sync PRs open."
+            exit 0
+          fi
+
+          failed=0
+          for pr in $prs; do
+            echo "::group::PR #$pr"
+            if gh pr merge "$pr" --squash --delete-branch; then
+              echo "Merged #$pr"
+            else
+              # most likely a conflict with hand edits made directly in this repo.
+              # leave the PR open and fail the job so GitHub emails about the run.
+              echo "::error::Could not merge #$pr. Leaving it open for manual review."
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+
+          exit $failed
